@@ -14,6 +14,7 @@ export default function LedgerDataModal({
   activeUserId,
   storageStatus,
   storageError,
+  storageMode,
   onChangePerspective,
   onImportSnapshot,
   onCopyToast,
@@ -147,10 +148,19 @@ export default function LedgerDataModal({
             <div className="flex items-start gap-2">
               <FileJson className="w-4 h-4 text-emerald-700 mt-0.5 shrink-0" />
               <div>
-                <h4 className="text-xs font-bold text-slate-900">Application JSON storage</h4>
+                <h4 className="text-xs font-bold text-slate-900">
+                  {storageMode === 'netlify-blobs' ? 'Hosted shared JSON storage' : 'Application JSON storage'}
+                </h4>
                 <p className="text-[11px] text-slate-600 mt-0.5">
-                  Ledger data is read from and written to <code>data/ledger.json</code> automatically.
+                  {storageMode === 'netlify-blobs'
+                    ? 'Ledger data is stored in Netlify Blobs and shared across browsers and deploys.'
+                    : <>Ledger data is read from and written to <code>data/ledger.json</code> automatically.</>}
                 </p>
+                {storageMode === 'netlify-blobs' && (
+                  <p className="text-[11px] text-amber-800 mt-1">
+                    Public shared ledger: anyone visiting this site can view or modify its data.
+                  </p>
+                )}
                 <p className={`text-[11px] font-semibold mt-1 ${
                   storageStatus === 'error' ? 'text-rose-700' : storageStatus === 'saved' ? 'text-emerald-700' : 'text-amber-700'
                 }`}>

@@ -505,6 +505,7 @@ export default function App() {
   const [ledgerLoaded, setLedgerLoaded] = useState(false);
   const [storageStatus, setStorageStatus] = useState('loading');
   const [storageError, setStorageError] = useState('');
+  const [storageMode, setStorageMode] = useState('local-json');
   const ledgerSaveQueueRef = useRef(Promise.resolve());
   const broadcastRef = useRef(null);
 
@@ -523,7 +524,7 @@ export default function App() {
           throw new Error(result.error || `Unable to load ledger (HTTP ${response.status}).`);
         }
 
-        const { ledger: savedLedger } = await response.json();
+        const { ledger: savedLedger, storageMode: loadedStorageMode } = await response.json();
         let nextLedger = initialHashState.parsedData || (savedLedger ? normalizeLedger(savedLedger) : null);
         if (!nextLedger) {
           const legacyLedger = safeLocalGet('splitease_ledger_v1');
@@ -540,6 +541,7 @@ export default function App() {
 
         if (!cancelled) {
           setLedger(nextLedger);
+          setStorageMode(loadedStorageMode || 'local-json');
           setLedgerLoaded(true);
           setStorageStatus('saved');
           if (initialHashState.parsedData) {
@@ -2694,6 +2696,7 @@ export default function App() {
           activeUserId={activeUserId}
           storageStatus={storageStatus}
           storageError={storageError}
+          storageMode={storageMode}
           onChangePerspective={(id) => {
             setActiveUserId(id);
             showToast(`Viewing ledger as ${getMemberName(id)}`);

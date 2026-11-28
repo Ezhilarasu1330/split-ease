@@ -53,10 +53,10 @@ async function handleLedgerRequest(req, res) {
         sendJson(res, 500, { error: 'The saved ledger JSON has an invalid format.' });
         return;
       }
-      sendJson(res, 200, { ledger });
+      sendJson(res, 200, { ledger, storageMode: 'local-json' });
     } catch (error) {
       if (error.code === 'ENOENT') {
-        sendJson(res, 200, { ledger: null });
+        sendJson(res, 200, { ledger: null, storageMode: 'local-json' });
         return;
       }
       if (error instanceof SyntaxError) {
