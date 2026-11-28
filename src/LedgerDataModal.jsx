@@ -109,7 +109,9 @@ export default function LedgerDataModal({
               Ledger & Data
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Your changes are stored automatically in the app&apos;s JSON file.
+              {storageMode === 'netlify-blobs'
+                ? 'Your ledger syncs across devices using shared hosted storage.'
+                : <>Your changes are stored automatically in the app&apos;s JSON file.</>}
             </p>
           </div>
           <button type="button" onClick={onClose} className="p-2 rounded-xl text-slate-400 hover:bg-slate-100" aria-label="Close">
@@ -158,7 +160,7 @@ export default function LedgerDataModal({
                 </p>
                 {storageMode === 'netlify-blobs' && (
                   <p className="text-[11px] text-amber-800 mt-1">
-                    Public shared ledger: anyone visiting this site can view or modify its data.
+                    Anyone can view this ledger and change its shared groups, friends, and settings. Adding expenses requires email sign-in; only the creator can edit or delete them. Older expenses without a recorded creator are read-only.
                   </p>
                 )}
                 <p className={`text-[11px] font-semibold mt-1 ${

@@ -1,4 +1,6 @@
 import { getStore } from '@netlify/blobs';
+import { createClient } from '@supabase/supabase-js';
+import { prepareLedgerWrite } from './ledgerAuthorization.mjs';
 
 const STORE_NAME = 'splitease-ledger';
 const LEDGER_KEY = 'ledger.json';
@@ -21,8 +23,44 @@ function isLedger(value) {
     Array.isArray(value.members) &&
     Array.isArray(value.groups) &&
     Array.isArray(value.expenses) &&
+    value.expenses.every((expense) => expense && typeof expense.id === 'string') &&
     Array.isArray(value.settlements)
   );
+}
+
+function readBearerToken(request) {
+  const authorization = request.headers.get('authorization') || '';
+  const match = authorization.match(/^Bearer\s+(.+)$/i);
+  return match?.[1] || null;
+}
+
+async function getAuthenticatedUser(request) {
+  const token = readBearerToken(request);
+  if (!token) return null;
+
+  const supabaseUrl = process.env.SUPABASE_URL;
+  const supabaseAnonKey = process.env.SUPABASE_ANON_KEY;
+  if (!supabaseUrl || !supabaseAnonKey) return null;
+
+  const supabase = createClient(supabaseUrl, supabaseAnonKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  const { data, error } = await supabase.auth.getUser(token);
+  if (error || !data.user) return null;
+  return data.user;
+}
+
+async function readCurrentLedger(store) {
+  return store.getWithMetadata(LEDGER_KEY, { type: 'json' });
+}
+
+async function conflictResponse(store) {
+  const current = await readCurrentLedger(store);
+  return jsonResponse(409, {
+    error: 'The shared ledger changed on another device. Your changes are being merged.',
+    ledger: current?.data || null,
+    etag: current?.etag || null,
+  });
 }
 
 export default async function ledgerHandler(request) {
@@ -34,11 +72,15 @@ export default async function ledgerHandler(request) {
     const store = getStore(STORE_NAME);
 
     if (request.method === 'GET') {
-      const ledger = await store.get(LEDGER_KEY, { type: 'json' });
-      if (ledger !== null && !isLedger(ledger)) {
+      const current = await readCurrentLedger(store);
+      if (current && current.data !== null && !isLedger(current.data)) {
         return jsonResponse(500, { error: 'The saved hosted ledger has an invalid format.' });
       }
-      return jsonResponse(200, { ledger, storageMode: 'netlify-blobs' });
+      return jsonResponse(200, {
+        ledger: current?.data || null,
+        storageMode: 'netlify-blobs',
+        etag: current?.etag || null,
+      });
     }
 
     const contentLength = Number(request.headers.get('content-length')) || 0;
@@ -51,20 +93,59 @@ export default async function ledgerHandler(request) {
       return jsonResponse(413, { error: 'Ledger data exceeds the 5 MB limit.' });
     }
 
-    let ledger;
+    let proposedLedger;
     try {
-      ledger = JSON.parse(rawBody);
+      proposedLedger = JSON.parse(rawBody);
     } catch {
       return jsonResponse(400, { error: 'Request body must contain valid JSON.' });
     }
-    if (!isLedger(ledger)) {
+    if (!isLedger(proposedLedger)) {
       return jsonResponse(400, {
         error: 'Ledger must include members, groups, expenses, and settlements arrays.',
       });
     }
 
-    await store.setJSON(LEDGER_KEY, ledger);
-    return jsonResponse(200, { saved: true });
+    const current = await readCurrentLedger(store);
+    const ifMatch = request.headers.get('if-match');
+    const ifNoneMatch = request.headers.get('if-none-match');
+    if (current) {
+      if (!ifMatch || ifMatch !== current.etag) return conflictResponse(store);
+    } else if (ifMatch || ifNoneMatch !== '*') {
+      return jsonResponse(428, { error: 'The ledger version is missing. Refresh and retry.' });
+    }
+
+    let authorization = prepareLedgerWrite(current?.data, proposedLedger, null);
+    if (authorization.requiresAuth) {
+      const supabaseUrl = process.env.SUPABASE_URL;
+      const supabaseAnonKey = process.env.SUPABASE_ANON_KEY;
+      if (!supabaseUrl || !supabaseAnonKey) {
+        return jsonResponse(503, { error: 'Email sign-in is not configured on the server.' });
+      }
+
+      const user = await getAuthenticatedUser(request);
+      if (!user) {
+        return jsonResponse(401, { error: 'Sign in with your email to add or edit expenses.' });
+      }
+      authorization = prepareLedgerWrite(current?.data, proposedLedger, user.id);
+    }
+
+    if (authorization.error) {
+      return jsonResponse(403, {
+        error: authorization.error,
+        ledger: current?.data || null,
+        etag: current?.etag || null,
+      });
+    }
+
+    if (authorization.requiresAuth) {
+      return jsonResponse(401, { error: 'Sign in with your email to add or edit expenses.' });
+    }
+
+    const writeOptions = current ? { onlyIfMatch: current.etag } : { onlyIfNew: true };
+    const write = await store.setJSON(LEDGER_KEY, authorization.ledger, writeOptions);
+    if (!write.modified) return conflictResponse(store);
+
+    return jsonResponse(200, { saved: true, etag: write.etag });
   } catch (error) {
     console.error('Unable to access the Netlify Blobs ledger:', error);
     return jsonResponse(500, { error: 'Unable to access the hosted ledger.' });

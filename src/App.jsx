@@ -1,5 +1,12 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import LedgerDataModal from './LedgerDataModal.jsx';
+import EmailSignInModal from './EmailSignInModal.jsx';
+import { supabase } from './supabaseClient.js';
+import {
+  canApplyExpenseChanges,
+  mergeLedgerSnapshots,
+  sameExpenseCollection,
+} from './ledgerSync.js';
 import {
   Wallet,
   Users,
@@ -522,6 +529,38 @@ export default function App() {
   const localChangesPendingRef = useRef(false);
   const ledgerSaveQueueRef = useRef(Promise.resolve());
   const broadcastRef = useRef(null);
+  const sharedEtagRef = useRef(null);
+  const baseLedgerRef = useRef(ledger);
+  const suppressNextSuccessToastRef = useRef(false);
+  const [authUser, setAuthUser] = useState(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [networkRetryCount, setNetworkRetryCount] = useState(0);
+
+  useEffect(() => {
+    const retryPendingSave = () => setNetworkRetryCount((count) => count + 1);
+    window.addEventListener('online', retryPendingSave);
+    return () => window.removeEventListener('online', retryPendingSave);
+  }, []);
+
+  useEffect(() => {
+    if (!supabase) return undefined;
+    let active = true;
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (active) setAuthUser(session?.user || null);
+    });
+
+    supabase.auth.getSession().then(({ data, error }) => {
+      if (error) throw error;
+      if (active) setAuthUser(data.session?.user || null);
+    }).catch((error) => {
+      if (active) setStorageError(error.message || 'Unable to load your sign-in session.');
+    });
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, []);
 
   const [activeUserId, setActiveUserId] = useState(() => {
     const savedPerspective = safeLocalGet(STORAGE_KEY_PERSPECTIVE);
@@ -532,13 +571,17 @@ export default function App() {
     let cancelled = false;
     const loadLedger = async () => {
       try {
-        const response = await fetch('/api/ledger');
+        const response = await fetch('/api/ledger', { cache: 'no-store' });
         if (!response.ok) {
           const result = await response.json().catch(() => ({}));
           throw new Error(result.error || `Unable to load ledger (HTTP ${response.status}).`);
         }
 
-        const { ledger: savedLedger, storageMode: loadedStorageMode } = await response.json();
+        const {
+          ledger: savedLedger,
+          storageMode: loadedStorageMode,
+          etag,
+        } = await response.json();
         const legacyRaw = safeLocalGet('splitease_ledger_v1');
         let legacyLedger = null;
         if (legacyRaw) {
@@ -569,6 +612,8 @@ export default function App() {
           || createInitialLedger();
 
         if (!cancelled) {
+          sharedEtagRef.current = etag || null;
+          baseLedgerRef.current = savedLedger ? normalizeLedger(savedLedger) : nextLedger;
           if (initialHashState.parsedData || shouldMigrateLegacy || !savedLedger) {
             localChangesPendingRef.current = true;
           }
@@ -597,7 +642,10 @@ export default function App() {
   useEffect(() => {
     if (!ledgerLoaded) return undefined;
     let cancelled = false;
+    const snapshotLedger = ledger;
     const snapshot = JSON.stringify(ledger);
+    const expectedEtag = sharedEtagRef.current;
+    const baseLedger = baseLedgerRef.current;
     setStorageStatus('saving');
     setStorageError('');
 
@@ -605,14 +653,60 @@ export default function App() {
       ledgerSaveQueueRef.current = ledgerSaveQueueRef.current
         .catch(() => {})
         .then(async () => {
+          const headers = { 'Content-Type': 'application/json' };
+          if (storageMode === 'netlify-blobs') {
+            if (expectedEtag) {
+              headers['If-Match'] = expectedEtag;
+            } else {
+              headers['If-None-Match'] = '*';
+            }
+          }
+          if (supabase) {
+            const { data, error } = await supabase.auth.getSession();
+            if (error) throw error;
+            if (data.session?.access_token) {
+              headers.Authorization = `Bearer ${data.session.access_token}`;
+            }
+          }
+
           const response = await fetch('/api/ledger', {
             method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
+            headers,
             body: snapshot,
           });
+          const result = await response.json().catch(() => ({}));
+
+          if (response.status === 409 && storageMode === 'netlify-blobs' && result.ledger) {
+            const remoteLedger = normalizeLedger(result.ledger);
+            const mergedLedger = mergeLedgerSnapshots(
+              baseLedger,
+              ledgerRef.current,
+              remoteLedger
+            );
+            const hasLocalChanges = JSON.stringify(mergedLedger) !== JSON.stringify(remoteLedger);
+            sharedEtagRef.current = result.etag || null;
+            baseLedgerRef.current = remoteLedger;
+            localChangesPendingRef.current = hasLocalChanges;
+            setLedger(mergedLedger);
+            setStorageStatus(hasLocalChanges ? 'saving' : 'saved');
+            setStorageError('');
+            return;
+          }
+
+          if (response.status === 403 && storageMode === 'netlify-blobs' && result.ledger) {
+            const remoteLedger = normalizeLedger(result.ledger);
+            sharedEtagRef.current = result.etag || null;
+            baseLedgerRef.current = remoteLedger;
+            localChangesPendingRef.current = false;
+            setLedger(remoteLedger);
+          }
+
           if (!response.ok) {
-            const result = await response.json().catch(() => ({}));
             throw new Error(result.error || `Unable to save ledger (HTTP ${response.status}).`);
+          }
+          if (storageMode === 'netlify-blobs') {
+            sharedEtagRef.current = result.etag || expectedEtag;
+            baseLedgerRef.current = snapshotLedger;
           }
           if (!cancelled) {
             setStorageStatus('saved');
@@ -643,7 +737,7 @@ export default function App() {
       cancelled = true;
       clearTimeout(timeout);
     };
-  }, [ledger, ledgerLoaded, storageMode]);
+  }, [authUser, ledger, ledgerLoaded, networkRetryCount, storageMode]);
 
   useEffect(() => {
     if (!ledger.members.some((m) => m.id === activeUserId) && ledger.members.length > 0) {
@@ -677,8 +771,46 @@ export default function App() {
   const [shareModalOpen, setShareModalOpen] = useState(false);
 
   const showToast = useCallback((message, tone = 'success') => {
+    if (tone !== 'error' && suppressNextSuccessToastRef.current) {
+      suppressNextSuccessToastRef.current = false;
+      return;
+    }
     setToast({ id: Date.now(), message, tone });
   }, []);
+
+  const canEditExpense = useCallback(
+    (expense) =>
+      storageMode !== 'netlify-blobs' ||
+      Boolean(authUser && expense.createdBy === authUser.id),
+    [authUser, storageMode]
+  );
+
+  const openNewExpense = useCallback(() => {
+    if (storageMode === 'netlify-blobs' && !authUser) {
+      setAuthModalOpen(true);
+      return;
+    }
+    setEditingExpense(null);
+    setExpenseModalOpen(true);
+  }, [authUser, storageMode]);
+
+  const handleAccountAction = useCallback(async () => {
+    if (!authUser) {
+      setAuthModalOpen(true);
+      return;
+    }
+    if (!supabase) return;
+    try {
+      const { error } = await supabase.auth.signOut();
+      if (error) {
+        showToast(error.message, 'error');
+      } else {
+        showToast('Signed out');
+      }
+    } catch (error) {
+      showToast(error.message || 'Unable to sign out.', 'error');
+    }
+  }, [authUser, showToast]);
 
   useEffect(() => {
     if (!toast) return undefined;
@@ -716,6 +848,10 @@ export default function App() {
         }
 
         const result = await response.json();
+        if (!localChangesPendingRef.current) {
+          sharedEtagRef.current = result.etag || null;
+          if (result.ledger) baseLedgerRef.current = normalizeLedger(result.ledger);
+        }
         if (
           !cancelled &&
           result.ledger &&
@@ -740,18 +876,39 @@ export default function App() {
   }, [ledgerLoaded, storageMode]);
 
   const updateLedger = useCallback((updater) => {
-    setLedger((prev) => {
-      const nextRaw = typeof updater === 'function' ? updater(prev) : updater;
-      const next = { ...nextRaw, updatedAt: Date.now() };
-      localChangesPendingRef.current = true;
-      try {
-        broadcastRef.current?.postMessage({ ledger: next });
-      } catch {
-        // The JSON API remains the persistence source if tab messaging is unavailable.
-      }
-      return next;
-    });
-  }, []);
+    const previous = ledgerRef.current;
+    const nextRaw = typeof updater === 'function' ? updater(previous) : updater;
+    const next = { ...nextRaw, updatedAt: Date.now() };
+
+    if (
+      storageMode === 'netlify-blobs' &&
+      !sameExpenseCollection(previous.expenses, next.expenses) &&
+      !canApplyExpenseChanges(previous.expenses, next.expenses, authUser?.id)
+    ) {
+      if (!authUser) setAuthModalOpen(true);
+      showToast(
+        authUser
+          ? 'You can only add or change expenses created by your account.'
+          : 'Sign in with your email to add or change expenses.',
+        'error'
+      );
+      suppressNextSuccessToastRef.current = true;
+      setTimeout(() => {
+        suppressNextSuccessToastRef.current = false;
+      }, 0);
+      return false;
+    }
+
+    ledgerRef.current = next;
+    localChangesPendingRef.current = true;
+    setLedger(next);
+    try {
+      broadcastRef.current?.postMessage({ ledger: next });
+    } catch {
+      // The JSON API remains the persistence source if tab messaging is unavailable.
+    }
+    return true;
+  }, [authUser, showToast, storageMode]);
 
   // Lookup helpers
   const memberMap = useMemo(() => {
@@ -1513,6 +1670,17 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              {storageMode === 'netlify-blobs' && (
+                <button
+                  type="button"
+                  onClick={handleAccountAction}
+                  className="w-9 h-9 rounded-xl border border-slate-200 text-slate-700 active:bg-slate-100 flex items-center justify-center"
+                  aria-label={authUser ? 'Sign out' : 'Sign in'}
+                  title={authUser?.email || 'Sign in'}
+                >
+                  <UserCheck className="w-4 h-4" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() =>
@@ -1572,6 +1740,17 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-2.5 shrink-0">
+              {storageMode === 'netlify-blobs' && (
+                <button
+                  type="button"
+                  onClick={handleAccountAction}
+                  className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-sm font-medium"
+                  title={authUser?.email || 'Sign in with email'}
+                >
+                  <UserCheck className="w-4 h-4" />
+                  <span>{authUser ? 'Sign out' : 'Sign in'}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setShareModalOpen(true)}
@@ -1607,7 +1786,7 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={() => setExpenseModalOpen(true)}
+                onClick={openNewExpense}
                 disabled={ledger.members.length < 2}
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold shadow-sm shadow-emerald-600/20 transition disabled:opacity-40"
               >
@@ -2343,7 +2522,7 @@ export default function App() {
                   </p>
                   <button
                     type="button"
-                    onClick={() => setExpenseModalOpen(true)}
+                    onClick={openNewExpense}
                     className="mt-4 inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
                   >
                     <Plus className="w-4 h-4" /> Add Expense
@@ -2488,27 +2667,38 @@ export default function App() {
                           </div>
 
                           <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingExpense(item);
-                                setExpenseModalOpen(true);
-                              }}
-                              className="p-2 rounded-xl text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 transition"
-                              title={`Edit ${item.title}`}
-                              aria-label={`Edit ${item.title}`}
-                            >
-                              <Pencil className="w-4 h-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteExpense(item.id)}
-                              className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition"
-                              title={`Delete ${item.title}`}
-                              aria-label={`Delete ${item.title}`}
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+                            {canEditExpense(item) ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingExpense(item);
+                                    setExpenseModalOpen(true);
+                                  }}
+                                  className="p-2 rounded-xl text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 transition"
+                                  title={`Edit ${item.title}`}
+                                  aria-label={`Edit ${item.title}`}
+                                >
+                                  <Pencil className="w-4 h-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteExpense(item.id)}
+                                  className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition"
+                                  title={`Delete ${item.title}`}
+                                  aria-label={`Delete ${item.title}`}
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </>
+                            ) : (
+                              <span
+                                className="px-2 text-[10px] font-medium text-slate-400"
+                                title={item.createdBy ? 'Created by another account' : 'Legacy expense; creator not recorded'}
+                              >
+                                Read only
+                              </span>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -2557,7 +2747,7 @@ export default function App() {
           <div className="flex items-center justify-center">
             <button
               type="button"
-              onClick={() => setExpenseModalOpen(true)}
+              onClick={openNewExpense}
               disabled={ledger.members.length < 2}
               aria-label="Add Expense"
               className="-mt-5 w-13 h-13 rounded-2xl bg-emerald-600 active:scale-95 hover:bg-emerald-700 text-white shadow-lg shadow-emerald-600/35 flex items-center justify-center transition disabled:opacity-40"
@@ -2608,21 +2798,26 @@ export default function App() {
             setEditingExpense(null);
           }}
           onSave={(savedExpense) => {
+            const expense = storageMode === 'netlify-blobs'
+              ? { ...savedExpense, createdBy: editingExpense?.createdBy || authUser?.id }
+              : savedExpense;
+            let updated;
             if (editingExpense) {
-              updateLedger((prev) => ({
+              updated = updateLedger((prev) => ({
                 ...prev,
                 expenses: prev.expenses.map((e) =>
-                  e.id === savedExpense.id ? savedExpense : e
+                  e.id === expense.id ? expense : e
                 ),
               }));
-              showToast(`Updated "${savedExpense.title}"`);
+              if (updated) showToast(`Updated "${expense.title}"`);
             } else {
-              updateLedger((prev) => ({
+              updated = updateLedger((prev) => ({
                 ...prev,
-                expenses: [savedExpense, ...prev.expenses],
+                expenses: [expense, ...prev.expenses],
               }));
-              showToast(`Added "${savedExpense.title}"`);
+              if (updated) showToast(`Added "${expense.title}"`);
             }
+            if (!updated) return;
             setExpenseModalOpen(false);
             setEditingExpense(null);
           }}
@@ -2787,6 +2982,10 @@ export default function App() {
           onCopyToast={(msg, tone) => showToast(msg, tone)}
           onClose={() => setShareModalOpen(false)}
         />
+      )}
+
+      {authModalOpen && storageMode === 'netlify-blobs' && (
+        <EmailSignInModal onClose={() => setAuthModalOpen(false)} />
       )}
 
       {storageStatus === 'loading' && (
