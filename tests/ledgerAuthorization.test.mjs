@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { prepareLedgerWrite } from './ledgerAuthorization.mjs';
+import { prepareLedgerWrite } from '../netlify/shared/ledgerAuthorization.mjs';
 
 const existingLedger = {
   expenses: [
