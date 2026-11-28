@@ -42,6 +42,7 @@ import {
    ============================================================================ */
 
 const STORAGE_KEY_PERSPECTIVE = 'splitease_perspective_v1';
+const STORAGE_KEY_NETLIFY_MIGRATED = 'splitease_netlify_migrated_v1';
 
 const CURRENCIES = {
   INR: { code: 'INR', symbol: '₹', label: 'INR ₹', locale: 'en-IN' },
@@ -433,6 +434,16 @@ function normalizeLedger(raw) {
   };
 }
 
+function hasLedgerData(raw) {
+  return Boolean(
+    raw &&
+      ((Array.isArray(raw.groups) && raw.groups.length > 0) ||
+        (Array.isArray(raw.expenses) && raw.expenses.length > 0) ||
+        (Array.isArray(raw.settlements) && raw.settlements.length > 0) ||
+        (Array.isArray(raw.members) && raw.members.length > 1))
+  );
+}
+
 /* ============================================================================
    UI Primitive Helpers
    ============================================================================ */
@@ -506,6 +517,9 @@ export default function App() {
   const [storageStatus, setStorageStatus] = useState('loading');
   const [storageError, setStorageError] = useState('');
   const [storageMode, setStorageMode] = useState('local-json');
+  const ledgerRef = useRef(ledger);
+  ledgerRef.current = ledger;
+  const localChangesPendingRef = useRef(false);
   const ledgerSaveQueueRef = useRef(Promise.resolve());
   const broadcastRef = useRef(null);
 
@@ -525,21 +539,39 @@ export default function App() {
         }
 
         const { ledger: savedLedger, storageMode: loadedStorageMode } = await response.json();
-        let nextLedger = initialHashState.parsedData || (savedLedger ? normalizeLedger(savedLedger) : null);
-        if (!nextLedger) {
-          const legacyLedger = safeLocalGet('splitease_ledger_v1');
-          if (legacyLedger) {
-            try {
-              nextLedger = normalizeLedger(JSON.parse(legacyLedger));
-            } catch {
-              nextLedger = createInitialLedger();
-            }
-          } else {
-            nextLedger = createInitialLedger();
+        const legacyRaw = safeLocalGet('splitease_ledger_v1');
+        let legacyLedger = null;
+        if (legacyRaw) {
+          try {
+            legacyLedger = normalizeLedger(JSON.parse(legacyRaw));
+          } catch {
+            legacyLedger = null;
           }
         }
 
+        const migrationComplete = safeLocalGet(STORAGE_KEY_NETLIFY_MIGRATED) === 'true';
+        const hostedLedgerIsEmpty =
+          savedLedger &&
+          (!Array.isArray(savedLedger.members) || savedLedger.members.length <= 1) &&
+          (!Array.isArray(savedLedger.groups) || savedLedger.groups.length === 0) &&
+          (!Array.isArray(savedLedger.expenses) || savedLedger.expenses.length === 0) &&
+          (!Array.isArray(savedLedger.settlements) || savedLedger.settlements.length === 0);
+        const shouldMigrateLegacy =
+          loadedStorageMode === 'netlify-blobs' &&
+          !migrationComplete &&
+          hasLedgerData(legacyLedger) &&
+          (!savedLedger || hostedLedgerIsEmpty);
+
+        const nextLedger = initialHashState.parsedData
+          || (shouldMigrateLegacy ? legacyLedger : null)
+          || (savedLedger ? normalizeLedger(savedLedger) : null)
+          || legacyLedger
+          || createInitialLedger();
+
         if (!cancelled) {
+          if (initialHashState.parsedData || shouldMigrateLegacy || !savedLedger) {
+            localChangesPendingRef.current = true;
+          }
           setLedger(nextLedger);
           setStorageMode(loadedStorageMode || 'local-json');
           setLedgerLoaded(true);
@@ -585,10 +617,17 @@ export default function App() {
           if (!cancelled) {
             setStorageStatus('saved');
             setStorageError('');
+            if (JSON.stringify(ledgerRef.current) === snapshot) {
+              localChangesPendingRef.current = false;
+            }
             try {
-              window.localStorage.removeItem('splitease_ledger_v1');
+              if (storageMode === 'netlify-blobs') {
+                window.localStorage.setItem(STORAGE_KEY_NETLIFY_MIGRATED, 'true');
+              } else {
+                window.localStorage.removeItem('splitease_ledger_v1');
+              }
             } catch {
-              // The JSON file remains the source of truth if browser storage is unavailable.
+              // API persistence remains authoritative if browser storage is unavailable.
             }
           }
         })
@@ -604,7 +643,7 @@ export default function App() {
       cancelled = true;
       clearTimeout(timeout);
     };
-  }, [ledger, ledgerLoaded]);
+  }, [ledger, ledgerLoaded, storageMode]);
 
   useEffect(() => {
     if (!ledger.members.some((m) => m.id === activeUserId) && ledger.members.length > 0) {
@@ -653,7 +692,10 @@ export default function App() {
     const channel = new BroadcastChannel('splitease_ledger_json');
     broadcastRef.current = channel;
     channel.onmessage = (event) => {
-      if (event?.data?.ledger) setLedger(normalizeLedger(event.data.ledger));
+      if (event?.data?.ledger) {
+        localChangesPendingRef.current = true;
+        setLedger(normalizeLedger(event.data.ledger));
+      }
     };
     return () => {
       channel.close();
@@ -661,10 +703,47 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!ledgerLoaded || storageMode !== 'netlify-blobs') return undefined;
+    let cancelled = false;
+
+    const refreshSharedLedger = async () => {
+      try {
+        const response = await fetch('/api/ledger', { cache: 'no-store' });
+        if (!response.ok) {
+          const result = await response.json().catch(() => ({}));
+          throw new Error(result.error || `Unable to refresh shared ledger (HTTP ${response.status}).`);
+        }
+
+        const result = await response.json();
+        if (
+          !cancelled &&
+          result.ledger &&
+          !localChangesPendingRef.current &&
+          JSON.stringify(normalizeLedger(result.ledger)) !== JSON.stringify(ledgerRef.current)
+        ) {
+          setLedger(normalizeLedger(result.ledger));
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setStorageStatus('error');
+          setStorageError(error.message || 'Unable to refresh the hosted ledger.');
+        }
+      }
+    };
+
+    const interval = setInterval(refreshSharedLedger, 4000);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [ledgerLoaded, storageMode]);
+
   const updateLedger = useCallback((updater) => {
     setLedger((prev) => {
       const nextRaw = typeof updater === 'function' ? updater(prev) : updater;
       const next = { ...nextRaw, updatedAt: Date.now() };
+      localChangesPendingRef.current = true;
       try {
         broadcastRef.current?.postMessage({ ledger: next });
       } catch {
