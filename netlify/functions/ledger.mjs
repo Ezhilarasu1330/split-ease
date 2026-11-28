@@ -1,7 +1,7 @@
 import { getStore } from '@netlify/blobs';
 import { createClient } from '@supabase/supabase-js';
 import { prepareLedgerWrite } from '../shared/ledgerAuthorization.mjs';
-import { removeBuiltInDemoData } from '../shared/demoData.js';
+import { removeBuiltInDemoData } from '../../shared/demoData.js';
 
 const STORE_NAME = 'splitease-ledger';
 const LEDGER_KEY = 'ledger.json';
