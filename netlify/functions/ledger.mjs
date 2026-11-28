@@ -52,7 +52,10 @@ async function getAuthenticatedUser(request) {
 }
 
 async function readCurrentLedger(store) {
-  return store.getWithMetadata(LEDGER_KEY, { type: 'json' });
+  return store.getWithMetadata(LEDGER_KEY, {
+    type: 'json',
+    consistency: 'strong',
+  });
 }
 
 async function readCleanLedger(store) {

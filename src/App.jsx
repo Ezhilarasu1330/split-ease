@@ -580,6 +580,17 @@ export default function App() {
     const snapshot = JSON.stringify(ledger);
     const expectedEtag = sharedEtagRef.current;
     const baseLedger = baseLedgerRef.current;
+
+    if (
+      storageMode === 'netlify-blobs' &&
+      !localChangesPendingRef.current &&
+      snapshot === JSON.stringify(baseLedger)
+    ) {
+      setStorageStatus('saved');
+      setStorageError('');
+      return undefined;
+    }
+
     setStorageStatus('saving');
     setStorageError('');
 
@@ -1187,12 +1198,20 @@ export default function App() {
     showToast(`Created group "${newGrp.name}"`);
   };
 
-  const storageLabel = {
-    loading: 'Loading JSON',
-    saving: 'Saving JSON',
-    saved: 'JSON saved',
-    error: 'Save error',
-  }[storageStatus] || 'JSON storage';
+  const storageLabels = storageMode === 'netlify-blobs'
+    ? {
+        loading: 'Loading shared data',
+        saving: 'Saving shared data',
+        saved: 'Shared data saved',
+        error: 'Shared data error',
+      }
+    : {
+        loading: 'Loading JSON',
+        saving: 'Saving JSON',
+        saved: 'JSON saved',
+        error: 'Save error',
+      };
+  const storageLabel = storageLabels[storageStatus] || 'JSON storage';
 
   /* ==========================================================================
      Sidebar Content (Desktop Docked & Mobile Drawer)
