@@ -7,6 +7,7 @@ import {
   mergeLedgerSnapshots,
   sameExpenseCollection,
 } from './ledgerSync.js';
+import { removeBuiltInDemoData } from '../shared/demoData.js';
 import {
   Wallet,
   Users,
@@ -343,80 +344,9 @@ function createInitialLedger() {
     version: 1,
     currency: 'INR',
     simplifyDebts: true,
-    members: [
-      { id: 'm_you', name: 'Aarav (You)', colorIdx: 0 },
-      { id: 'm_priya', name: 'Priya', colorIdx: 1 },
-      { id: 'm_rohan', name: 'Rohan', colorIdx: 2 },
-      { id: 'm_meera', name: 'Meera', colorIdx: 3 },
-    ],
-    groups: [
-      {
-        id: 'g_apt',
-        name: 'Indiranagar Flat 4B',
-        type: 'Apartment',
-        memberIds: ['m_you', 'm_priya', 'm_rohan'],
-      },
-      {
-        id: 'g_goa',
-        name: 'Goa Weekend Trip',
-        type: 'Trip',
-        memberIds: ['m_you', 'm_priya', 'm_rohan', 'm_meera'],
-      },
-    ],
-    expenses: [
-      {
-        id: 'exp_1',
-        title: 'Monthly Flat Rent',
-        amountCents: 3600000,
-        category: 'Rent & Housing',
-        date: todayISO(),
-        paidBy: 'm_you',
-        splitMode: 'equal',
-        shares: { m_you: 1200000, m_priya: 1200000, m_rohan: 1200000 },
-        scopeType: 'group',
-        groupId: 'g_apt',
-        createdAt: Date.now() - 3600000 * 72,
-      },
-      {
-        id: 'exp_2',
-        title: 'ACT Fibernet & Electricity',
-        amountCents: 360000,
-        category: 'Internet & Wi-Fi',
-        date: todayISO(),
-        paidBy: 'm_priya',
-        splitMode: 'equal',
-        shares: { m_you: 120000, m_priya: 120000, m_rohan: 120000 },
-        scopeType: 'group',
-        groupId: 'g_apt',
-        createdAt: Date.now() - 3600000 * 48,
-      },
-      {
-        id: 'exp_3',
-        title: 'Beachfront Villa & Scooter Rental',
-        amountCents: 1200000,
-        category: 'Travel & Stay',
-        date: todayISO(),
-        paidBy: 'm_rohan',
-        splitMode: 'equal',
-        shares: { m_you: 300000, m_priya: 300000, m_rohan: 300000, m_meera: 300000 },
-        scopeType: 'group',
-        groupId: 'g_goa',
-        createdAt: Date.now() - 3600000 * 24,
-      },
-      {
-        id: 'exp_4',
-        title: 'Coffee & Croissants',
-        amountCents: 68000,
-        category: 'Dining & Drinks',
-        date: todayISO(),
-        paidBy: 'm_meera',
-        splitMode: 'equal',
-        shares: { m_you: 34000, m_meera: 34000 },
-        scopeType: 'friend',
-        friendIds: ['m_you', 'm_meera'],
-        createdAt: Date.now() - 3600000 * 12,
-      },
-    ],
+    members: [{ id: 'm_you', name: 'You', colorIdx: 0 }],
+    groups: [],
+    expenses: [],
     settlements: [],
     updatedAt: Date.now(),
   };
@@ -507,7 +437,9 @@ export default function App() {
       let parsedData = null;
       if (dataB64) {
         try {
-          parsedData = normalizeLedger(JSON.parse(decodeBase64Url(dataB64)));
+          parsedData = normalizeLedger(
+            removeBuiltInDemoData(JSON.parse(decodeBase64Url(dataB64))).ledger
+          );
         } catch {
           parsedData = null;
         }
@@ -586,7 +518,9 @@ export default function App() {
         let legacyLedger = null;
         if (legacyRaw) {
           try {
-            legacyLedger = normalizeLedger(JSON.parse(legacyRaw));
+            legacyLedger = normalizeLedger(
+              removeBuiltInDemoData(JSON.parse(legacyRaw)).ledger
+            );
           } catch {
             legacyLedger = null;
           }

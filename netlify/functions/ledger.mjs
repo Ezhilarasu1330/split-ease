@@ -1,6 +1,7 @@
 import { getStore } from '@netlify/blobs';
 import { createClient } from '@supabase/supabase-js';
 import { prepareLedgerWrite } from '../shared/ledgerAuthorization.mjs';
+import { removeBuiltInDemoData } from '../shared/demoData.js';
 
 const STORE_NAME = 'splitease-ledger';
 const LEDGER_KEY = 'ledger.json';
@@ -54,8 +55,25 @@ async function readCurrentLedger(store) {
   return store.getWithMetadata(LEDGER_KEY, { type: 'json' });
 }
 
+async function readCleanLedger(store) {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const current = await readCurrentLedger(store);
+    if (!current || current.data === null || !isLedger(current.data)) return current;
+
+    const cleaned = removeBuiltInDemoData(current.data);
+    if (!cleaned.changed) return current;
+
+    const write = await store.setJSON(LEDGER_KEY, cleaned.ledger, {
+      onlyIfMatch: current.etag,
+    });
+    if (write.modified) return { data: cleaned.ledger, etag: write.etag };
+  }
+
+  throw new Error('The ledger kept changing while demo entries were being removed.');
+}
+
 async function conflictResponse(store) {
-  const current = await readCurrentLedger(store);
+  const current = await readCleanLedger(store);
   return jsonResponse(409, {
     error: 'The shared ledger changed on another device. Your changes are being merged.',
     ledger: current?.data || null,
@@ -72,7 +90,7 @@ export default async function ledgerHandler(request) {
     const store = getStore(STORE_NAME);
 
     if (request.method === 'GET') {
-      const current = await readCurrentLedger(store);
+      const current = await readCleanLedger(store);
       if (current && current.data !== null && !isLedger(current.data)) {
         return jsonResponse(500, { error: 'The saved hosted ledger has an invalid format.' });
       }
@@ -105,7 +123,7 @@ export default async function ledgerHandler(request) {
       });
     }
 
-    const current = await readCurrentLedger(store);
+    const current = await readCleanLedger(store);
     const ifMatch = request.headers.get('if-match');
     const ifNoneMatch = request.headers.get('if-none-match');
     if (current) {
