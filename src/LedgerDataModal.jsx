@@ -92,10 +92,10 @@ export default function LedgerDataModal({
   };
 
   const statusLabel = {
-    loading: 'Loading JSON file',
-    saving: 'Writing changes',
-    saved: 'Saved to JSON file',
-    error: 'JSON file unavailable',
+    loading: 'Loading saved ledger',
+    saving: storageMode === 'netlify-blobs' ? 'Saving shared ledger' : 'Writing changes',
+    saved: storageMode === 'netlify-blobs' ? 'Saved to shared hosted ledger' : 'Saved to JSON file',
+    error: storageMode === 'netlify-blobs' ? 'Hosted ledger unavailable' : 'JSON file unavailable',
   }[storageStatus] || 'JSON file';
 
   return (
