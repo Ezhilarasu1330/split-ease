@@ -75,10 +75,11 @@ async function readCleanLedger(store) {
   throw new Error('The ledger kept changing while demo entries were being removed.');
 }
 
-async function conflictResponse(store) {
+async function conflictResponse(store, reason) {
   const current = await readCleanLedger(store);
   return jsonResponse(409, {
     error: 'The shared ledger changed on another device. Your changes are being merged.',
+    conflictReason: reason,
     ledger: current?.data || null,
     etag: current?.etag || null,
   });
@@ -130,7 +131,7 @@ export default async function ledgerHandler(request) {
     const ifMatch = request.headers.get('if-match');
     const ifNoneMatch = request.headers.get('if-none-match');
     if (current) {
-      if (!ifMatch || ifMatch !== current.etag) return conflictResponse(store);
+      if (!ifMatch || ifMatch !== current.etag) return conflictResponse(store, 'etag-mismatch');
     } else if (ifMatch || ifNoneMatch !== '*') {
       return jsonResponse(428, { error: 'The ledger version is missing. Refresh and retry.' });
     }
@@ -164,7 +165,7 @@ export default async function ledgerHandler(request) {
 
     const writeOptions = current ? { onlyIfMatch: current.etag } : { onlyIfNew: true };
     const write = await store.setJSON(LEDGER_KEY, authorization.ledger, writeOptions);
-    if (!write.modified) return conflictResponse(store);
+    if (!write.modified) return conflictResponse(store, 'conditional-write-rejected');
 
     return jsonResponse(200, { saved: true, etag: write.etag });
   } catch (error) {
