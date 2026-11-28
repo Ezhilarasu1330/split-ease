@@ -128,8 +128,8 @@ export default async function ledgerHandler(request) {
     }
 
     const current = await readCleanLedger(store);
-    const ifMatch = request.headers.get('if-match');
-    const ifNoneMatch = request.headers.get('if-none-match');
+    const ifMatch = request.headers.get('x-ledger-if-match');
+    const ifNoneMatch = request.headers.get('x-ledger-if-none-match');
     if (current) {
       if (!ifMatch || ifMatch !== current.etag) return conflictResponse(store, 'etag-mismatch');
     } else if (ifMatch || ifNoneMatch !== '*') {

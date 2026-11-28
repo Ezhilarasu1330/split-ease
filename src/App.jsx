@@ -601,9 +601,9 @@ export default function App() {
           const headers = { 'Content-Type': 'application/json' };
           if (storageMode === 'netlify-blobs') {
             if (expectedEtag) {
-              headers['If-Match'] = expectedEtag;
+              headers['X-Ledger-If-Match'] = expectedEtag;
             } else {
-              headers['If-None-Match'] = '*';
+              headers['X-Ledger-If-None-Match'] = '*';
             }
           }
           if (supabase) {
